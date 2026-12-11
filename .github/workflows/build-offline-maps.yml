@@ -1,0 +1,99 @@
+name: Build & Publish China Provincial Offline Maps
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_date:
+        description: "Release date (YYYY-MM-DD, leave blank for today UTC)"
+        required: false
+        default: ""
+  schedule:
+    # Auto-refresh monthly on the 1st at 18:00 UTC
+    - cron: "0 18 1 * *"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space for China OSM build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build tools (Java 21, osmium-tool, Python shapely)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openjdk-21-jre-headless osmium-tool python3-shapely curl
+          python3 -m unittest discover -s scripts -p "test_*.py" -v
+
+      - name: Determine release date
+        id: meta
+        run: |
+          D="${{ inputs.release_date }}"
+          if [ -z "$D" ]; then
+            D="$(date -u +%Y-%m-%d)"
+          fi
+          echo "date=$D" >> "$GITHUB_OUTPUT"
+          echo "tag=maps-$D" >> "$GITHUB_OUTPUT"
+          echo "Release target: maps-$D"
+
+      - name: Download Geofabrik China + Taiwan OSM extracts and Planetiler
+        run: |
+          mkdir -p work
+          curl -fL --retry 3 -o work/china-latest.osm.pbf https://download.geofabrik.de/asia/china-latest.osm.pbf
+          curl -fL --retry 3 -o work/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          osmium merge --overwrite work/china-latest.osm.pbf work/taiwan-latest.osm.pbf -o work/china-all.osm.pbf
+          rm -f work/china-latest.osm.pbf work/taiwan-latest.osm.pbf
+          curl -fL --retry 3 -o work/planetiler.jar https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
+          ls -lh work/
+
+      - name: Generate zoom-14 road-only MVT tiles with Planetiler
+        run: |
+          java -Xmx11g -jar work/planetiler.jar \
+            --download \
+            --osm-path=work/china-all.osm.pbf \
+            --bounds=73.0,18.0,135.5,54.0 \
+            --only-layers=transportation,transportation_name \
+            --minzoom=14 \
+            --maxzoom=14 \
+            --nodemap-type=sparsearray \
+            --nodemap-storage=ram \
+            --output=work/china_z14.mbtiles \
+            --force
+          rm -f work/china-all.osm.pbf
+          ls -lh work/china_z14.mbtiles
+
+      - name: Package 34 provincial .pcmap archives & province-maps.json
+        run: |
+          python3 scripts/build_pcmap.py \
+            --mbtiles work/china_z14.mbtiles \
+            --geojson data/china_provinces.geojson \
+            --out dist \
+            --date "${{ steps.meta.outputs.date }}"
+          ls -lh dist/
+          head -n 40 dist/province-maps.json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          DATE="${{ steps.meta.outputs.date }}"
+          NOTES="中国 34 省级行政区 Zoom-14 离线矢量路网包（PCMAP001，OSM / OpenMapTiles 道路图层），构建日期：${DATE}。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.pcmap dist/province-maps.json --clobber
+            gh release edit "$TAG" --latest --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/*.pcmap dist/province-maps.json \
+              --title "中国省级离线地图 ${DATE}" \
+              --notes "$NOTES" \
+              --latest
+          fi
