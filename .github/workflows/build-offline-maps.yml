@@ -62,8 +62,8 @@ jobs:
       - name: Download Geofabrik China + Taiwan OSM extracts
         run: |
           mkdir -p work dist
-          curl -fL --retry 3 -o work/china-latest.osm.pbf https://download.geofabrik.de/asia/china-latest.osm.pbf
-          curl -fL --retry 3 -o work/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o work/china-latest.osm.pbf https://download.geofabrik.de/asia/china-latest.osm.pbf
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o work/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
           osmium merge --overwrite work/china-latest.osm.pbf work/taiwan-latest.osm.pbf -o work/china-all.osm.pbf
           rm -f work/china-latest.osm.pbf work/taiwan-latest.osm.pbf
           ls -lh work/
