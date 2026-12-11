@@ -7,6 +7,14 @@ on:
         description: "Release date (YYYY-MM-DD, leave blank for today UTC)"
         required: false
         default: ""
+      mode:
+        description: "Build scope: all (34 provinces + signals) or signals_only (fast ~3min)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - signals_only
   schedule:
     # Auto-refresh monthly on the 1st at 18:00 UTC
     - cron: "0 18 1 * *"
@@ -28,35 +36,56 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
 
-      - name: Install build tools (Java 21, osmium-tool, Python shapely)
+      - name: Install build tools (Java 21, osmium-tool, pyosmium, shapely)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq openjdk-21-jre-headless osmium-tool python3-shapely curl
+          sudo apt-get install -y -qq openjdk-21-jre-headless osmium-tool python3-osmium python3-shapely curl
           python3 -m unittest discover -s scripts -p "test_*.py" -v
 
-      - name: Determine release date
+      - name: Determine release date and mode
         id: meta
         run: |
           D="${{ inputs.release_date }}"
           if [ -z "$D" ]; then
             D="$(date -u +%Y-%m-%d)"
           fi
+          M="${{ inputs.mode }}"
+          if [ -z "$M" ]; then
+            M="all"
+          fi
           echo "date=$D" >> "$GITHUB_OUTPUT"
           echo "tag=maps-$D" >> "$GITHUB_OUTPUT"
-          echo "Release target: maps-$D"
+          echo "mode=$M" >> "$GITHUB_OUTPUT"
+          echo "Release target: maps-$D (mode=$M)"
 
-      - name: Download Geofabrik China + Taiwan OSM extracts and Planetiler
+      - name: Download Geofabrik China + Taiwan OSM extracts
         run: |
-          mkdir -p work
+          mkdir -p work dist
           curl -fL --retry 3 -o work/china-latest.osm.pbf https://download.geofabrik.de/asia/china-latest.osm.pbf
           curl -fL --retry 3 -o work/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
           osmium merge --overwrite work/china-latest.osm.pbf work/taiwan-latest.osm.pbf -o work/china-all.osm.pbf
           rm -f work/china-latest.osm.pbf work/taiwan-latest.osm.pbf
-          curl -fL --retry 3 -o work/planetiler.jar https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
           ls -lh work/
 
-      - name: Generate zoom-14 road-only MVT tiles with Planetiler
+      - name: Build nationwide China + Taiwan traffic-signal approaches (ALS1 v2)
         run: |
+          osmium tags-filter --overwrite work/china-all.osm.pbf \
+            n/highway=traffic_signals \
+            w/highway=motorway,trunk,primary,secondary,tertiary,unclassified,residential,living_street,motorway_link,trunk_link,primary_link,secondary_link,tertiary_link \
+            -o work/roads-signals.osm.pbf
+          ls -lh work/roads-signals.osm.pbf
+          python3 scripts/build_signal_approaches.py \
+            --pbf work/roads-signals.osm.pbf \
+            --out dist \
+            --date "${{ steps.meta.outputs.date }}"
+          rm -f work/roads-signals.osm.pbf dist/china-signals.als1
+          ls -lh dist/
+          cat dist/signals-meta.json
+
+      - name: Generate zoom-14 road-only MVT tiles with Planetiler
+        if: steps.meta.outputs.mode == 'all'
+        run: |
+          curl -fL --retry 3 -o work/planetiler.jar https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
           java -Xmx11g -jar work/planetiler.jar \
             --download \
             --osm-path=work/china-all.osm.pbf \
@@ -72,6 +101,7 @@ jobs:
           ls -lh work/china_z14.mbtiles
 
       - name: Package 34 provincial .pcmap archives & province-maps.json
+        if: steps.meta.outputs.mode == 'all'
         run: |
           python3 scripts/build_pcmap.py \
             --mbtiles work/china_z14.mbtiles \
@@ -87,13 +117,13 @@ jobs:
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           DATE="${{ steps.meta.outputs.date }}"
-          NOTES="中国 34 省级行政区 Zoom-14 离线矢量路网包（PCMAP001，OSM / OpenMapTiles 道路图层），构建日期：${DATE}。"
+          NOTES="中国 34 省级行政区 Zoom-14 离线矢量路网包（PCMAP001）+ 全国红绿灯路口接近库（ALS1 v2），构建日期：${DATE}。"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.pcmap dist/province-maps.json --clobber
+            gh release upload "$TAG" dist/* --clobber
             gh release edit "$TAG" --latest --notes "$NOTES"
           else
-            gh release create "$TAG" dist/*.pcmap dist/province-maps.json \
-              --title "中国省级离线地图 ${DATE}" \
+            gh release create "$TAG" dist/* \
+              --title "中国省级离线地图与全国红绿灯路口库 ${DATE}" \
               --notes "$NOTES" \
               --latest
           fi
