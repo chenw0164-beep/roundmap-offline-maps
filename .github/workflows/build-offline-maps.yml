@@ -39,7 +39,8 @@ jobs:
       - name: Install build tools (Java 21, osmium-tool, pyosmium, shapely)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq openjdk-21-jre-headless osmium-tool python3-osmium python3-shapely curl
+          sudo apt-get install -y -qq openjdk-21-jre-headless osmium-tool python3-pyosmium python3-shapely curl
+          python3 -c "import osmium, shapely; print('osmium=', osmium.__version__, 'shapely=', shapely.__version__)"
           python3 -m unittest discover -s scripts -p "test_*.py" -v
 
       - name: Determine release date and mode
