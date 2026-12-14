@@ -21,7 +21,7 @@ permissions:
 jobs:
   build-gtam-508:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
 
     steps:
       - name: Checkout repository
@@ -35,16 +35,20 @@ jobs:
       - name: Install build tools (osmium-tool, pyosmium, shapely, Pillow, Noto CJK Bold)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq osmium-tool python3-pyosmium python3-shapely python3-pil fonts-noto-cjk curl
+          sudo apt-get install -y -qq osmium-tool python3-pyosmium python3-shapely python3-pil fonts-noto-cjk curl aria2
           python3 -c "import osmium, shapely, PIL; print('deps ok')"
 
       - name: Download & merge Geofabrik China + Taiwan OSM extracts
         run: |
           mkdir -p work dist_gtam
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 \
-            -o work/china-latest.osm.pbf https://download.geofabrik.de/asia/china-latest.osm.pbf
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 \
-            -o work/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          aria2c -x 8 -s 8 -k 4M --max-tries=5 --retry-wait=5 -d work -o china-latest.osm.pbf \
+            https://download.geofabrik.de/asia/china-latest.osm.pbf \
+            || curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 \
+               -o work/china-latest.osm.pbf https://download.geofabrik.de/asia/china-latest.osm.pbf
+          aria2c -x 8 -s 8 -k 4M --max-tries=5 --retry-wait=5 -d work -o taiwan-latest.osm.pbf \
+            https://download.geofabrik.de/asia/taiwan-latest.osm.pbf \
+            || curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 \
+               -o work/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
           osmium merge --overwrite work/china-latest.osm.pbf work/taiwan-latest.osm.pbf -o work/china-all.osm.pbf
           rm -f work/china-latest.osm.pbf work/taiwan-latest.osm.pbf
           ls -lh work/china-all.osm.pbf
@@ -61,7 +65,7 @@ jobs:
             --work work/gtam_tmp \
             --out dist_gtam \
             --provinces "$P" \
-            --workers 4 \
+            --workers 3 \
             --date "$D" \
             --release gtam-v2
           rm -rf work/gtam_tmp work/china-all.osm.pbf

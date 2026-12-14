@@ -107,14 +107,15 @@ def extract_provinces_pbf(china_pbf: Path, geojson_path: Path, work_dir: Path, s
 
     # Run osmium extract in batches of 12 provinces to keep RAM usage well under 3 GB
     batch_size = 12
+    pbf_dir_abs = str(pbf_dir.resolve())
     for i in range(0, len(targets), batch_size):
         batch = targets[i : i + batch_size]
         cfg = {
-            "directory": str(pbf_dir),
+            "directory": pbf_dir_abs,
             "extracts": [
                 {
                     "output": f"{pid}.osm.pbf",
-                    "polygon": {"file_name": str(poly_gj), "file_type": "geojson"},
+                    "polygon": {"file_name": str(poly_gj.resolve()), "file_type": "geojson"},
                 }
                 for _code, pid, _name, poly_gj, _out_pbf in batch
             ],
@@ -125,7 +126,7 @@ def extract_provinces_pbf(china_pbf: Path, geojson_path: Path, work_dir: Path, s
         t0 = time.time()
         print(f"[EXTRACT] Batch {i // batch_size + 1}: {[b[1] for b in batch]} ...", flush=True)
         subprocess.run(
-            ["osmium", "extract", "--overwrite", "-s", "simple", "-c", str(cfg_path), str(china_pbf)],
+            ["osmium", "extract", "--overwrite", "-s", "simple", "-c", str(cfg_path.resolve()), str(china_pbf.resolve())],
             check=True,
         )
         print(f"[EXTRACT] Batch done in {time.time() - t0:.1f}s", flush=True)
@@ -142,6 +143,10 @@ def build_one_province(args_tuple):
     ext.apply_file(pbf_abs, locations=True, idx="flex_mem")
     meta, chars = core.write_gtam(ext, str(out_gtam), pid.capitalize(), write_font=False)
     sha = sha256_file(out_gtam)
+    try:
+        os.remove(pbf_abs)
+    except OSError:
+        pass
     elapsed = time.time() - t0
     print(
         f"  [DONE] {name:<8s} ({pid:<12s}) | {meta['bytes']/1048576:.2f} MB | "
