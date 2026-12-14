@@ -1,0 +1,84 @@
+name: Build & Publish 5.08" GTAM v2 Provincial Maps
+
+on:
+  workflow_dispatch:
+    inputs:
+      provinces:
+        description: "Province IDs comma-separated, or 'all' for all 34 China provinces"
+        required: false
+        default: "all"
+      release_date:
+        description: "Release date (YYYY-MM-DD, blank = today UTC)"
+        required: false
+        default: ""
+  schedule:
+    # Auto-refresh monthly on the 2nd at 18:00 UTC
+    - cron: "0 18 2 * *"
+
+permissions:
+  contents: write
+
+jobs:
+  build-gtam-508:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space for China 34-province GTAM build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build tools (osmium-tool, pyosmium, shapely, Pillow, Noto CJK Bold)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool python3-pyosmium python3-shapely python3-pil fonts-noto-cjk curl
+          python3 -c "import osmium, shapely, PIL; print('deps ok')"
+
+      - name: Download & merge Geofabrik China + Taiwan OSM extracts
+        run: |
+          mkdir -p work dist_gtam
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 \
+            -o work/china-latest.osm.pbf https://download.geofabrik.de/asia/china-latest.osm.pbf
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 \
+            -o work/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          osmium merge --overwrite work/china-latest.osm.pbf work/taiwan-latest.osm.pbf -o work/china-all.osm.pbf
+          rm -f work/china-latest.osm.pbf work/taiwan-latest.osm.pbf
+          ls -lh work/china-all.osm.pbf
+
+      - name: Build GTAM v2 provincial vector + Chinese label packs & mapfont.bin
+        run: |
+          D="${{ inputs.release_date }}"
+          if [ -z "$D" ]; then D="$(date -u +%Y-%m-%d)"; fi
+          P="${{ inputs.provinces }}"
+          if [ -z "$P" ]; then P="all"; fi
+          python3 scripts/build_gtam_508.py \
+            --china-pbf work/china-all.osm.pbf \
+            --geojson data/china_provinces.geojson \
+            --work work/gtam_tmp \
+            --out dist_gtam \
+            --provinces "$P" \
+            --workers 4 \
+            --date "$D" \
+            --release gtam-v2
+          rm -rf work/gtam_tmp work/china-all.osm.pbf
+          ls -lh dist_gtam/
+
+      - name: Publish to dedicated Release tag 'gtam-v2' (never overrides 1.75" latest!)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DATE="$(date -u +%Y-%m-%d)"
+          NOTES="ESP32-P4 5.08″ 3D 离线矢量地图包（GTAM v2：水系/公园/描边建筑/6级路网/铁路虚线 + 路名/地名/建筑名/地铁站中文标注）及全国中文字库 mapfont.bin。构建日期：${DATE}。"
+          if gh release view gtam-v2 >/dev/null 2>&1; then
+            gh release upload gtam-v2 dist_gtam/* --clobber
+            gh release edit gtam-v2 --latest=false --notes "$NOTES"
+          else
+            gh release create gtam-v2 dist_gtam/* \
+              --title "5.08″ 3D 离线矢量地图与中文标注库 (GTAM v2)" \
+              --notes "$NOTES" \
+              --latest=false
+          fi
